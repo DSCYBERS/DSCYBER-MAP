@@ -13,6 +13,7 @@ Then test with the framework against:
 from __future__ import annotations
 
 import json
+from html import escape
 import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -49,6 +50,9 @@ class LabHandler(BaseHTTPRequestHandler):
         body_bytes = body.encode("utf-8", errors="replace")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-DSCYBER-Mode", "simulation")
         self.send_header("Content-Length", str(len(body_bytes)))
         self.end_headers()
         self.wfile.write(body_bytes)
@@ -75,21 +79,36 @@ class LabHandler(BaseHTTPRequestHandler):
                 200,
                 f"""<html><body>
 <h1>Products</h1>
-<p>Category: {cat or '1'}</p>
+<p>Category: {escape(cat or '1')}</p>
 </body></html>""",
             )
             return
 
         if parsed.path == "/health":
-            self._send(200, json.dumps({"ok": True}), "application/json; charset=utf-8")
+            self._send(200, json.dumps({"ok": True, "mode": "simulation"}), "application/json; charset=utf-8")
             return
 
         self._send(404, "<html><body><h1>404</h1></body></html>")
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            self._send(400, "Invalid content length")
+            return
+        if not 0 <= length <= 65536:
+            self._send(413, "Request size out of bounds")
+            return
+        self.connection.settimeout(5)
+        try:
+            raw = self.rfile.read(length) if length > 0 else b""
+        except TimeoutError:
+            self._send(408, "Request timeout")
+            return
+        if len(raw) != length:
+            self._send(400, "Incomplete request")
+            return
         body = raw.decode("utf-8", errors="replace")
 
         # A demo login endpoint that simulates SQLi on user/pass
